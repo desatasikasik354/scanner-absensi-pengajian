@@ -65,114 +65,112 @@
   </div>
 
   <script>
+    const PARENT_ORIGIN = "https://hadirkutertib.vercel.app";
     let scanner = null;
     let processing = false;
-    let lastScannedId = "";
-    let lastScannedAt = 0;
-    const SAME_QR_COOLDOWN_MS = 4000;
+    let lastSentId = "";
+    let lastSentAt = 0;
 
-    // Terima hasil penyimpanan dari aplikasi utama tanpa menutup kamera.
-    window.addEventListener("message", function(event) {
-      if (event.origin !== "https://hadirkutertib.vercel.app") return;
-
-      const data = event.data || {};
-      if (data.type !== "ABSENSI_HADIR_BERHASIL" &&
-          data.type !== "ABSENSI_HADIR_GAGAL") return;
-
-      document.getElementById("status").textContent =
-        (data.title || (data.type === "ABSENSI_HADIR_BERHASIL" ? "Berhasil" : "Gagal")) +
-        (data.message ? ": " + data.message : "");
-
-      if (data.closeScanner) {
-        stopScanner();
-        return;
-      }
-
-      // Abaikan pembacaan berulang QR yang sama selama kamera masih mengarah ke kartu itu.
-      processing = false;
-    });
+    function setStatus(message, isError = false) {
+      const el = document.getElementById("status");
+      el.textContent = message;
+      el.style.color = isError ? "#b91c1c" : "";
+    }
 
     async function startScanner() {
       if (typeof Html5Qrcode === "undefined") {
-        document.getElementById("status").textContent =
-          "Library scanner gagal dimuat.";
+        setStatus("Library scanner gagal dimuat. Periksa koneksi internet.", true);
         return;
       }
-
-      if (scanner) return;
-
-      if (!navigator.mediaDevices ||
-          !navigator.mediaDevices.getUserMedia) {
-        document.getElementById("status").textContent =
-          "Browser tidak mendukung akses kamera.";
+      if (scanner) {
+        setStatus("Kamera sudah aktif. Silakan scan QR berikutnya.");
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setStatus("Browser tidak mendukung akses kamera.", true);
         return;
       }
 
       processing = false;
       scanner = new Html5Qrcode("reader");
-
       try {
         await scanner.start(
           { facingMode: "environment" },
-          {
-            fps: 10,
-            qrbox: { width: 250, height: 180 }
-          },
-          async function(decodedText) {
+          { fps: 10, qrbox: { width: 250, height: 180 } },
+          function(decodedText) {
             if (processing) return;
 
-            const id = decodedText.trim();
-            const now = Date.now();
+            const id = String(decodedText || "").trim();
+            if (!id) return;
 
-            // Kamera dapat membaca QR yang sama berkali-kali dalam satu detik.
-            if (id === lastScannedId && now - lastScannedAt < SAME_QR_COOLDOWN_MS) return;
+            // Hindari callback berulang untuk QR yang sama dalam rentang singkat.
+            const now = Date.now();
+            if (id === lastSentId && now - lastSentAt < 3000) return;
+
+            if (!window.opener || window.opener.closed) {
+              setStatus("Aplikasi absensi tidak ditemukan. Buka scanner dari aplikasi absensi.", true);
+              return;
+            }
 
             processing = true;
-            lastScannedId = id;
-            lastScannedAt = now;
+            lastSentId = id;
+            lastSentAt = now;
+            setStatus("QR terbaca: " + id + ". Menyimpan kehadiran...");
 
-            document.getElementById("status").textContent =
-              "QR terbaca: " + id + ". Menyimpan kehadiran...";
-
-            if (window.opener && !window.opener.closed) {
-              window.opener.postMessage(
-                {
-                  type: "JAMAAH_QR_SCANNED",
-                  id: id
-                },
-                "https://hadirkutertib.vercel.app"
-              );
-            } else {
-              processing = false;
-              document.getElementById("status").textContent =
-                "Aplikasi absensi tidak ditemukan. Buka scanner dari aplikasi absensi.";
-            }
+            window.opener.postMessage(
+              { type: "JAMAAH_QR_SCANNED", id: id },
+              PARENT_ORIGIN
+            );
+            // Kamera TIDAK dihentikan. Tunggu konfirmasi dari aplikasi utama.
           }
         );
-
-        document.getElementById("status").textContent =
-          "Kamera aktif. Silakan scan QR.";
-
+        setStatus("Kamera aktif. Scan QR jamaah pertama.");
       } catch (error) {
         scanner = null;
-        document.getElementById("status").textContent =
-          "Kamera gagal dibuka: " + error;
+        setStatus("Kamera gagal dibuka: " + (error.message || error), true);
       }
     }
 
     async function stopScanner() {
-      if (!scanner) return;
-
+      if (!scanner) {
+        setStatus("Scanner sudah berhenti.");
+        return;
+      }
       const current = scanner;
       scanner = null;
-
+      processing = false;
       try {
         await current.stop();
         await current.clear();
       } catch (error) {
-        console.log(error);
+        console.warn("Gagal menghentikan kamera:", error);
       }
+      setStatus("Scanner dihentikan.");
     }
+
+    // Aplikasi utama mengirim ACK setelah penyimpanan berhasil/gagal.
+    window.addEventListener("message", function(event) {
+      if (event.origin !== PARENT_ORIGIN || !event.data) return;
+
+      if (event.data.type === "ABSENSI_HADIR_BERHASIL") {
+        setStatus("✓ " + (event.data.message || "Kehadiran berhasil disimpan.") +
+          " Kamera tetap aktif. Silakan scan QR berikutnya.");
+        processing = false;
+        return;
+      }
+
+      if (event.data.type === "ABSENSI_HADIR_GAGAL") {
+        setStatus("✕ " + (event.data.message || "Kehadiran gagal disimpan.") +
+          " Kamera tetap aktif. Silakan coba lagi atau scan QR berikutnya.", true);
+        processing = false;
+      }
+    });
+
+    window.addEventListener("beforeunload", function() {
+      if (scanner) {
+        try { scanner.stop(); } catch (_) {}
+      }
+    });
   </script>
 </body>
 </html>
