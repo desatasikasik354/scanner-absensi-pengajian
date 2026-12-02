@@ -67,6 +67,30 @@
   <script>
     let scanner = null;
     let processing = false;
+    let lastScannedId = "";
+    let lastScannedAt = 0;
+    const SAME_QR_COOLDOWN_MS = 4000;
+
+    // Terima hasil penyimpanan dari aplikasi utama tanpa menutup kamera.
+    window.addEventListener("message", function(event) {
+      if (event.origin !== "https://hadirkutertib.vercel.app") return;
+
+      const data = event.data || {};
+      if (data.type !== "ABSENSI_HADIR_BERHASIL" &&
+          data.type !== "ABSENSI_HADIR_GAGAL") return;
+
+      document.getElementById("status").textContent =
+        (data.title || (data.type === "ABSENSI_HADIR_BERHASIL" ? "Berhasil" : "Gagal")) +
+        (data.message ? ": " + data.message : "");
+
+      if (data.closeScanner) {
+        stopScanner();
+        return;
+      }
+
+      // Abaikan pembacaan berulang QR yang sama selama kamera masih mengarah ke kartu itu.
+      processing = false;
+    });
 
     async function startScanner() {
       if (typeof Html5Qrcode === "undefined") {
@@ -96,14 +120,19 @@
           },
           async function(decodedText) {
             if (processing) return;
-            processing = true;
 
             const id = decodedText.trim();
+            const now = Date.now();
+
+            // Kamera dapat membaca QR yang sama berkali-kali dalam satu detik.
+            if (id === lastScannedId && now - lastScannedAt < SAME_QR_COOLDOWN_MS) return;
+
+            processing = true;
+            lastScannedId = id;
+            lastScannedAt = now;
 
             document.getElementById("status").textContent =
-              "QR terbaca: " + id;
-
-            await stopScanner();
+              "QR terbaca: " + id + ". Menyimpan kehadiran...";
 
             if (window.opener && !window.opener.closed) {
               window.opener.postMessage(
@@ -111,12 +140,10 @@
                   type: "JAMAAH_QR_SCANNED",
                   id: id
                 },
-                "*"
+                "https://hadirkutertib.vercel.app"
               );
-
-              document.getElementById("status").textContent =
-                "ID berhasil dikirim ke aplikasi absensi.";
             } else {
+              processing = false;
               document.getElementById("status").textContent =
                 "Aplikasi absensi tidak ditemukan. Buka scanner dari aplikasi absensi.";
             }
